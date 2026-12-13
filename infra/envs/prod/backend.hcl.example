@@ -1,0 +1,5 @@
+# Copy to backend.hcl (gitignored) or let infra/bootstrap-state.sh write it.
+# use_lockfile = true and encrypt = true are set in versions.tf.
+bucket = "dv-s23067305-2124-tfstate-<ACCOUNT_ID>"
+key    = "dv-s23067305-2124/prod/terraform.tfstate"
+region = "us-east-1"
