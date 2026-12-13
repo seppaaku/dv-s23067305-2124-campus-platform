@@ -14,3 +14,12 @@ deploy
 *.md
 Makefile
 compose.yaml
+# platform code is not part of the runtime image
+infra
+k8s
+monitoring
+ops
+scripts
+docs
+.terraform
+*.tfstate*
