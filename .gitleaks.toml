@@ -1,0 +1,27 @@
+# gitleaks configuration: default ruleset + narrowly scoped allowlists.
+# CI runs: gitleaks git . --config .gitleaks.toml --redact (full history).
+title = "dv-s23067305-2124 gitleaks config"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Documented local-only placeholders (never real credentials)"
+paths = [
+  '''^\.env\.example$''',
+  '''^infra/envs/prod/backend\.hcl\.example$''',
+]
+
+[[allowlists]]
+description = "Fake passwords used by tests and the password-policy gate"
+paths = [
+  '''^tests/.*\.py$''',
+  '''^scripts/check_password_policy\.sh$''',
+]
+
+[[allowlists]]
+description = "Obvious placeholder values"
+regexes = [
+  '''(?i)change[-_]?me''',
+  '''<ACCOUNT_ID>''',
+]

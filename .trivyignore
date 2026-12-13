@@ -1,0 +1,19 @@
+# Trivy ignores (iac-scan and image-scan). Only rules that actually fire are
+# listed, each with a justification. Review on every release.
+# Both the current and the legacy (AVD-) ID spellings are listed.
+
+# AWS-0104 (CRITICAL): security group egress to 0.0.0.0/0.
+# Justification: the k3s node must reach ECR, S3, Secrets Manager, SSM, GitHub
+# (self-hosted runner polling over 443) and package mirrors. Learner Lab has no
+# budget for NAT/VPC endpoints. INBOUND is the restricted direction: 80/443 only,
+# no SSH, no MySQL (infra/modules/network/main.tf).
+AWS-0104
+AVD-AWS-0104
+
+# KSV-0109 (HIGH): "ConfigMap stores secrets" — false positive on the key NAMES
+# PASSWORD_MIN_LENGTH ("14") and PASSWORD_REQUIRE_SYMBOL ("true") in
+# k8s/20-config.yaml; they are policy settings, not credentials.
+# Compensating control: gitleaks scans every file (ConfigMaps included) and the
+# full history on every PR, so a real secret in a ConfigMap still fails CI.
+KSV-0109
+AVD-KSV-0109
