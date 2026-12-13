@@ -1,0 +1,119 @@
+# Rendered by ops/deploy.sh: APP_IMAGE, APP_VERSION_VALUE and GIT_SHA_VALUE are
+# replaced with the immutable ECR image (SHA or semver tag, never "latest").
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: app
+  namespace: dv-s23067305-2124
+  labels:
+    app.kubernetes.io/name: app
+    app.kubernetes.io/part-of: coding-challenges
+spec:
+  # Initial size; the HPA (k8s/40-app.yaml) owns the replica count afterwards.
+  replicas: 2
+  revisionHistoryLimit: 10
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: app
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: app
+        mysql-client: "true"
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+      imagePullSecrets:
+        - name: ecr-cred
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: app
+      containers:
+        - name: app
+          image: APP_IMAGE
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8000
+          envFrom:
+            - configMapRef:
+                name: app-config
+          env:
+            - name: APP_VERSION
+              value: "APP_VERSION_VALUE"
+            - name: GIT_SHA
+              value: "GIT_SHA_VALUE"
+            # Secrets are mounted as files, never as plain env values.
+            - name: SECRET_KEY_FILE
+              value: /run/secrets/app/SECRET_KEY
+            - name: DB_PASSWORD_FILE
+              value: /run/secrets/app/DB_PASSWORD
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 10001
+            capabilities:
+              drop: ["ALL"]
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 3
+            failureThreshold: 20
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          lifecycle:
+            preStop:
+              # Give Traefik/endpoints time to drop the pod before SIGTERM.
+              exec:
+                command: ["sleep", "5"]
+          volumeMounts:
+            - name: app-secrets
+              mountPath: /run/secrets/app
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: app-secrets
+          secret:
+            secretName: app-secrets
+            defaultMode: 0400
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
