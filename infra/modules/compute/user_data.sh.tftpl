@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+# Rendered by Terraform (templatefile). Bash variables are escaped as $${...}.
+# Runs once at first boot; everything it installs is a systemd service, so the
+# node survives the Learner Lab 4h stop/start cycle unchanged.
+set -euxo pipefail
+exec > >(tee -a /var/log/bootstrap.log) 2>&1
+
+PREFIX="${prefix}"
+REGION="${region}"
+ECR_REGISTRY="${ecr_registry}"
+K3S_VERSION="${k3s_version}"
+HELM_VERSION="${helm_version}"
+export DEBIAN_FRONTEND=noninteractive
+
+echo "bootstrap start $(date -Is)"
+
+# --- packages ---------------------------------------------------------------
+apt-get update -y
+apt-get install -y --no-install-recommends curl jq unzip git docker.io ca-certificates gettext-base
+systemctl enable --now docker
+usermod -aG docker ubuntu
+
+# --- no SSH: access is via SSM Session Manager only -------------------------
+systemctl disable --now ssh.socket ssh.service || true
+systemctl mask ssh.service ssh.socket || true
+
+# --- SSM agent (preinstalled as a snap on Ubuntu AMIs) -----------------------
+snap list amazon-ssm-agent >/dev/null 2>&1 || snap install amazon-ssm-agent --classic
+systemctl enable --now snap.amazon-ssm-agent.amazon-ssm-agent.service || true
+
+# --- AWS CLI v2 ---------------------------------------------------------------
+if ! command -v aws >/dev/null; then
+  tmp="$(mktemp -d)"
+  curl -fsSL "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o "$tmp/awscliv2.zip"
+  unzip -q "$tmp/awscliv2.zip" -d "$tmp"
+  "$tmp/aws/install" --update
+  rm -rf "$tmp"
+fi
+aws configure set default.region "$REGION"
+sudo -u ubuntu aws configure set default.region "$REGION"
+
+# --- k3s (single node, systemd, local-path storage, Traefik ingress) ---------
+curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION="$K3S_VERSION" \
+  INSTALL_K3S_EXEC="server --write-kubeconfig-mode 0640" sh -
+systemctl enable k3s
+until /usr/local/bin/kubectl get nodes 2>/dev/null | grep -q ' Ready'; do sleep 5; done
+
+# --- Helm ----------------------------------------------------------------------
+if ! command -v helm >/dev/null; then
+  curl -fsSL "https://get.helm.sh/helm-$${HELM_VERSION}-linux-amd64.tar.gz" | tar -xz -C /tmp
+  install -m 0755 /tmp/linux-amd64/helm /usr/local/bin/helm
+  rm -rf /tmp/linux-amd64
+fi
+
+# --- kubeconfig for the ubuntu user (also used by the GitHub runner) ---------
+install -d -m 0700 -o ubuntu -g ubuntu /home/ubuntu/.kube
+install -m 0600 -o ubuntu -g ubuntu /etc/rancher/k3s/k3s.yaml /home/ubuntu/.kube/config
+grep -q KUBECONFIG /home/ubuntu/.bashrc || echo 'export KUBECONFIG=$HOME/.kube/config' >> /home/ubuntu/.bashrc
+
+# --- namespace + ECR pull secret, refreshed every 6h (ECR tokens last 12h) ---
+cat > /usr/local/bin/ecr-refresh.sh <<SCRIPT
+#!/usr/bin/env bash
+set -Eeuo pipefail
+export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
+NS="$PREFIX"
+REGISTRY="$ECR_REGISTRY"
+PATH=/usr/local/bin:/usr/bin:/bin
+kubectl create namespace "\$NS" --dry-run=client -o yaml | kubectl apply -f -
+TOKEN="\$(aws ecr get-login-password --region $REGION)"
+kubectl -n "\$NS" create secret docker-registry ecr-cred \\
+  --docker-server="\$REGISTRY" --docker-username=AWS --docker-password="\$TOKEN" \\
+  --dry-run=client -o yaml | kubectl apply -f -
+echo "ecr-cred refreshed \$(date -Is)"
+SCRIPT
+chmod 0755 /usr/local/bin/ecr-refresh.sh
+
+cat > /etc/systemd/system/ecr-refresh.service <<'UNIT'
+[Unit]
+Description=Refresh ECR docker-registry secret for k3s
+After=k3s.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/ecr-refresh.sh
+UNIT
+
+cat > /etc/systemd/system/ecr-refresh.timer <<'UNIT'
+[Unit]
+Description=Refresh ECR pull secret every 6 hours (and after boot)
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=6h
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+UNIT
+
+systemctl daemon-reload
+systemctl enable --now ecr-refresh.timer
+/usr/local/bin/ecr-refresh.sh || echo "first ecr refresh failed, the timer will retry"
+
+touch /var/lib/bootstrap.done
+echo "bootstrap done $(date -Is)"
