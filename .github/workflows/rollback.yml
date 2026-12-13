@@ -1,0 +1,43 @@
+# Manual rollback: no tag = previous ReplicaSet (kubectl rollout undo),
+# with a tag = redeploy that immutable ECR tag (SHA or semver).
+name: rollback
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Image tag to roll back to (empty = previous revision)"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cd-production
+  cancel-in-progress: false
+
+jobs:
+  rollback:
+    runs-on: [self-hosted, k3s]
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: validate input
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          if [[ -n "$TAG" && ! "$TAG" =~ ^([0-9a-f]{7}|v[0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+            echo "::error::tag must be a 7-char SHA or vX.Y.Z"
+            exit 1
+          fi
+      - name: rollback
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          if [[ -n "$TAG" ]]; then ops/rollback.sh "$TAG"; else ops/rollback.sh; fi
+      - name: smoke test
+        run: |
+          curl -fsS --retry 10 --retry-delay 3 --retry-all-errors http://localhost/healthz
+          curl -fsS http://localhost/info | tee -a "$GITHUB_STEP_SUMMARY"
