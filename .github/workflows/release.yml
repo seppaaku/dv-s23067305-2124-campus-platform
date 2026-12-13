@@ -1,0 +1,97 @@
+# Release: a v* tag re-tags the already tested SHA image with the semver tag
+# (no rebuild: the bytes that passed CI are the bytes released), deploys it
+# after manual approval (environment "production", required reviewer), and
+# publishes a GitHub Release with the matching CHANGELOG section.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: us-east-1
+  ECR_REPO: dv-s23067305-2124/app
+
+jobs:
+  promote:
+    runs-on: [self-hosted, k3s]
+    environment:
+      name: production
+      url: ${{ steps.out.outputs.url }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - name: re-tag SHA image with ${{ github.ref_name }}
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: |
+          sha="${GITHUB_SHA::7}"
+          if aws ecr describe-images --repository-name "$ECR_REPO" --image-ids "imageTag=$VERSION" >/dev/null 2>&1; then
+            echo "$VERSION already exists in ECR (immutable), reusing it"
+            exit 0
+          fi
+          manifest="$(aws ecr batch-get-image --repository-name "$ECR_REPO" --image-ids "imageTag=$sha" \
+            --query 'images[0].imageManifest' --output text)"
+          if [[ -z "$manifest" || "$manifest" == "None" ]]; then
+            echo "::error::image $sha not found in ECR; merge to main (cd.yml) before tagging"
+            exit 1
+          fi
+          media_type="$(aws ecr batch-get-image --repository-name "$ECR_REPO" --image-ids "imageTag=$sha" \
+            --query 'images[0].imageManifestMediaType' --output text)"
+          aws ecr put-image --repository-name "$ECR_REPO" --image-tag "$VERSION" \
+            --image-manifest "$manifest" --image-manifest-media-type "$media_type" >/dev/null
+          echo "tagged $sha as $VERSION"
+
+      - name: deploy ${{ github.ref_name }}
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: ops/deploy.sh "$VERSION" --git-sha "${GITHUB_SHA::7}"
+
+      - name: smoke test
+        id: out
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: |
+          curl -fsS --retry 10 --retry-delay 3 --retry-all-errors http://localhost/healthz
+          info="$(curl -fsS http://localhost/info)"
+          echo "$info"
+          test "$(jq -r .version <<<"$info")" = "$VERSION"
+          ip="$(TOKEN=$(curl -sX PUT http://169.254.169.254/latest/api/token -H 'X-aws-ec2-metadata-token-ttl-seconds: 60') \
+            && curl -s -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/public-ipv4)"
+          echo "url=http://${ip}/" >> "$GITHUB_OUTPUT"
+
+  github-release:
+    needs: promote
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: extract CHANGELOG section
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: |
+          awk -v v="${VERSION#v}" '
+            /^## \[/ { if (found) exit; if (index($0, "[" v "]")) { found = 1; next } }
+            found { print }
+          ' CHANGELOG.md > /tmp/notes.md
+          if [[ ! -s /tmp/notes.md ]]; then
+            echo "::error::no '## [${VERSION#v}]' section in CHANGELOG.md"
+            exit 1
+          fi
+          cat /tmp/notes.md
+      - name: create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ github.ref_name }}
+        run: |
+          gh release create "$VERSION" --title "$VERSION" \
+            --notes-file /tmp/notes.md --verify-tag
