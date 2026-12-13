@@ -1,6 +1,18 @@
+# --- local env / secrets ---
 .env
 *.env
 !.env.example
+*.pem
+*.key
+*.p12
+kubeconfig
+kubeconfig*
+*.kubeconfig
+.kube/
+credentials
+.aws/
+
+# --- python ---
 .venv/
 venv/
 __pycache__/
@@ -8,13 +20,21 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 data/
-.DS_Store
-# Terraform
+
+# --- terraform: state is in S3, never in git ---
 .terraform/
 *.tfstate
 *.tfstate.*
+*.tfplan
+tfplan
+crash.log
 *.tfvars
 !*.tfvars.example
-# keys
-*.pem
-*.key
+# variant values only, no secrets (passwords come from random_password)
+!infra/envs/prod/terraform.tfvars
+infra/envs/prod/backend.hcl
+
+# --- misc ---
+.DS_Store
+*.log
+actions-runner/
