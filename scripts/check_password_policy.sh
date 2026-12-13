@@ -33,6 +33,7 @@ WEAK=(
 )
 # Must be ACCEPTED (ok=true)
 STRONG=(
+  "Short1!"  # 7 chars: demo, must make CI fail
   "Abcdefghijk1#x"         # exactly 14 chars with a symbol
   "Coding#Challenge2026"
   "Zh-Miramuly_s23067305"
