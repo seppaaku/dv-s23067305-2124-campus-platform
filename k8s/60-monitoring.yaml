@@ -1,0 +1,101 @@
+# Scrape targets and alert rules, picked up by kube-prometheus-stack
+# (serviceMonitorSelectorNilUsesHelmValues/ruleSelectorNilUsesHelmValues=false).
+# Grafana dashboards: ops/bootstrap-cluster.sh creates the ConfigMap
+# "grafana-dashboards" (label grafana_dashboard=1) from monitoring/dashboards/.
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: app
+  namespace: dv-s23067305-2124
+  labels:
+    app.kubernetes.io/name: app
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: app
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: 15s
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: mysqld-exporter
+  namespace: dv-s23067305-2124
+  labels:
+    app.kubernetes.io/name: mysqld-exporter
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: mysqld-exporter
+  endpoints:
+    - port: metrics
+      interval: 30s
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: app-alerts
+  namespace: dv-s23067305-2124
+spec:
+  groups:
+    - name: coding-challenges.rules
+      rules:
+        - record: app:http_requests:rate5m
+          expr: sum(rate(http_requests_total{namespace="dv-s23067305-2124",job="app",route!="/metrics"}[5m]))
+        - record: app:http_errors_5xx:rate5m
+          expr: sum(rate(http_requests_total{namespace="dv-s23067305-2124",job="app",route!="/metrics",status=~"5.."}[5m]))
+    - name: coding-challenges.alerts
+      rules:
+        - alert: HighErrorRate
+          # Variant: 5xx / all requests over 5 minutes > 4 %
+          expr: |
+            (
+              app:http_errors_5xx:rate5m / app:http_requests:rate5m
+            ) > 0.04 and app:http_requests:rate5m > 0
+          for: 2m
+          labels:
+            severity: critical
+            team: dv-s23067305-2124
+          annotations:
+            summary: "5xx error rate above 4% for 2m"
+            description: "Error rate is {{ $value | humanizePercentage }} (threshold 4%)."
+            runbook_url: "docs/runbook.md#higherrorrate"
+        - alert: HighLatencyP95
+          # Variant: p95 latency > 300 ms
+          expr: |
+            histogram_quantile(0.95,
+              sum by (le) (rate(http_request_duration_seconds_bucket{namespace="dv-s23067305-2124",job="app",route!="/metrics"}[5m]))
+            ) > 0.3
+          for: 5m
+          labels:
+            severity: warning
+            team: dv-s23067305-2124
+          annotations:
+            summary: "p95 latency above 300 ms for 5m"
+            description: "p95 is {{ $value | humanizeDuration }} (threshold 300ms)."
+            runbook_url: "docs/runbook.md#highlatencyp95"
+        - alert: AppDown
+          expr: |
+            sum(up{namespace="dv-s23067305-2124",job="app"}) == 0
+            or absent(up{namespace="dv-s23067305-2124",job="app"})
+          for: 1m
+          labels:
+            severity: critical
+            team: dv-s23067305-2124
+          annotations:
+            summary: "No app replica is being scraped successfully"
+            runbook_url: "docs/runbook.md#appdown"
+        - alert: MySQLDown
+          expr: |
+            max(mysql_up{namespace="dv-s23067305-2124"}) == 0
+            or absent(mysql_up{namespace="dv-s23067305-2124"})
+            or max(db_up{namespace="dv-s23067305-2124",job="app"}) == 0
+          for: 1m
+          labels:
+            severity: critical
+            team: dv-s23067305-2124
+          annotations:
+            summary: "MySQL is down or unreachable from the app"
+            runbook_url: "docs/runbook.md#mysqldown"
