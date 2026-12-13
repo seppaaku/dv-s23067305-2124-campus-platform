@@ -1,0 +1,295 @@
+# Self-hosted MySQL 8.4 (single replica StatefulSet, local-path PVC).
+# Never exposed outside the cluster: ClusterIP/headless services only, no
+# NodePort/LoadBalancer, and the node SG only allows 80/443.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: mysql-config
+  namespace: dv-s23067305-2124
+data:
+  # Persisted server settings. "loose-" lets mysqld start during the very first
+  # initialisation, before the component exists; once INSTALL COMPONENT has
+  # run, the component is loaded at every start and these values apply.
+  policy.cnf: |
+    [mysqld]
+    loose-validate_password.length=14
+    loose-validate_password.special_char_count=1
+    loose-validate_password.mixed_case_count=1
+    loose-validate_password.number_count=1
+    loose-validate_password.policy=MEDIUM
+    skip-name-resolve
+    max_connections=200
+    innodb_buffer_pool_size=256M
+    performance_schema=ON
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: mysql-initdb
+  namespace: dv-s23067305-2124
+data:
+  # Runs ONCE, on an empty data directory (docker-entrypoint-initdb.d).
+  # Sourced by the official entrypoint, so docker_process_sql is available.
+  # Passwords come from env (Secret mysql-secrets), never literals in git.
+  10-roles-and-policy.sh: |
+    #!/bin/bash
+    echo "[initdb] installing validate_password and creating least-privilege users"
+    docker_process_sql --database=mysql <<-EOSQL
+      INSTALL COMPONENT 'file://component_validate_password';
+      SET PERSIST validate_password.length = 14;
+      SET PERSIST validate_password.special_char_count = 1;
+      SET PERSIST validate_password.mixed_case_count = 1;
+      SET PERSIST validate_password.number_count = 1;
+      SET PERSIST validate_password.policy = 'MEDIUM';
+
+      CREATE DATABASE IF NOT EXISTS campus;
+
+      CREATE USER IF NOT EXISTS 'admin'@'%' IDENTIFIED BY '${MYSQL_ADMIN_PASSWORD}';
+      GRANT ALL PRIVILEGES ON campus.* TO 'admin'@'%';
+
+      CREATE USER IF NOT EXISTS 'app_rw'@'%' IDENTIFIED BY '${MYSQL_APP_RW_PASSWORD}'
+        WITH MAX_USER_CONNECTIONS 50;
+      GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX ON campus.* TO 'app_rw'@'%';
+
+      CREATE USER IF NOT EXISTS 'app_ro'@'%' IDENTIFIED BY '${MYSQL_APP_RO_PASSWORD}'
+        WITH MAX_USER_CONNECTIONS 10;
+      GRANT SELECT ON campus.* TO 'app_ro'@'%';
+
+      CREATE USER IF NOT EXISTS 'exporter'@'%' IDENTIFIED BY '${MYSQL_EXPORTER_PASSWORD}'
+        WITH MAX_USER_CONNECTIONS 3;
+      GRANT PROCESS, REPLICATION CLIENT ON *.* TO 'exporter'@'%';
+      GRANT SELECT ON performance_schema.* TO 'exporter'@'%';
+
+      FLUSH PRIVILEGES;
+    EOSQL
+    echo "[initdb] done"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mysql-headless
+  namespace: dv-s23067305-2124
+  labels:
+    app.kubernetes.io/name: mysql
+spec:
+  clusterIP: None
+  selector:
+    app.kubernetes.io/name: mysql
+  ports:
+    - name: mysql
+      port: 3306
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mysql
+  namespace: dv-s23067305-2124
+  labels:
+    app.kubernetes.io/name: mysql
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: mysql
+  ports:
+    - name: mysql
+      port: 3306
+      targetPort: mysql
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: mysql
+  namespace: dv-s23067305-2124
+  labels:
+    app.kubernetes.io/name: mysql
+spec:
+  serviceName: mysql-headless
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: mysql
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: mysql
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 60
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        fsGroup: 999
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: mysql
+          image: mysql:8.4.6
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: mysql
+              containerPort: 3306
+          envFrom:
+            - secretRef:
+                name: mysql-secrets
+          env:
+            - name: MYSQL_DATABASE
+              value: campus
+          resources:
+            requests:
+              cpu: 100m
+              memory: 512Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          startupProbe:
+            exec:
+              command: ["sh", "-c", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$MYSQL_ROOT_PASSWORD\" --silent"]
+            periodSeconds: 10
+            failureThreshold: 30
+          readinessProbe:
+            exec:
+              command: ["sh", "-c", "mysql -h 127.0.0.1 -uroot -p\"$MYSQL_ROOT_PASSWORD\" -e 'SELECT 1' >/dev/null"]
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            exec:
+              command: ["sh", "-c", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$MYSQL_ROOT_PASSWORD\" --silent"]
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 3
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/mysql
+            - name: config
+              mountPath: /etc/mysql/conf.d
+              readOnly: true
+            - name: initdb
+              mountPath: /docker-entrypoint-initdb.d
+              readOnly: true
+            - name: run
+              mountPath: /var/run/mysqld
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: config
+          configMap:
+            name: mysql-config
+        - name: initdb
+          configMap:
+            name: mysql-initdb
+        - name: run
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        storageClassName: local-path
+        resources:
+          requests:
+            storage: 5Gi
+---
+# Only the app, the exporter and the backup job may open TCP 3306
+# (k3s enforces NetworkPolicy with its embedded kube-router controller).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: mysql-allow-clients
+  namespace: dv-s23067305-2124
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: mysql
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              mysql-client: "true"
+      ports:
+        - protocol: TCP
+          port: 3306
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mysqld-exporter
+  namespace: dv-s23067305-2124
+  labels:
+    app.kubernetes.io/name: mysqld-exporter
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: mysqld-exporter
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: mysqld-exporter
+        mysql-client: "true"
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: exporter
+          image: prom/mysqld-exporter:v0.17.2
+          imagePullPolicy: IfNotPresent
+          args:
+            - --mysqld.address=mysql:3306
+            - --mysqld.username=exporter
+          envFrom:
+            - secretRef:
+                name: mysqld-exporter
+          ports:
+            - name: metrics
+              containerPort: 9104
+          resources:
+            requests:
+              cpu: 20m
+              memory: 32Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          readinessProbe:
+            httpGet:
+              path: /metrics
+              port: metrics
+            periodSeconds: 15
+          livenessProbe:
+            httpGet:
+              path: /metrics
+              port: metrics
+            periodSeconds: 30
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mysqld-exporter
+  namespace: dv-s23067305-2124
+  labels:
+    app.kubernetes.io/name: mysqld-exporter
+spec:
+  selector:
+    app.kubernetes.io/name: mysqld-exporter
+  ports:
+    - name: metrics
+      port: 9104
+      targetPort: metrics

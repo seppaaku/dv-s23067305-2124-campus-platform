@@ -1,0 +1,23 @@
+# Non-secret app configuration. ${DB_PASSWORD} is NOT expanded by Kubernetes:
+# the app substitutes it (URL-encoded) from DB_PASSWORD_FILE at startup.
+# UPLOADS_BUCKET_VALUE is rendered by ops/lib.sh (render_manifest).
+# Trivy KSV-0109 flags the PASSWORD_* key names; they are policy settings, not
+# secrets (see .trivyignore). Real secrets are in the Secret app-secrets.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: app-config
+  namespace: dv-s23067305-2124
+  labels:
+    app.kubernetes.io/name: app
+data:
+  APP_NAME: "Coding Challenges"
+  APP_OWNER: "Zharaskhan Miramuly (s23067305)"
+  DB_URL: "mysql+pymysql://app_rw:${DB_PASSWORD}@mysql:3306/campus"
+  STORAGE_BACKEND: "s3"
+  BUCKET: "UPLOADS_BUCKET_VALUE"
+  AWS_DEFAULT_REGION: "us-east-1"
+  LOG_LEVEL: "INFO"
+  LOG_FORMAT: "json"
+  PASSWORD_MIN_LENGTH: "14"
+  PASSWORD_REQUIRE_SYMBOL: "true"
