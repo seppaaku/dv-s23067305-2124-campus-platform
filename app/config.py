@@ -35,6 +35,7 @@ class Settings:
     log_level: str
     log_format: str
     password_min_length: int
+    password_require_symbol: bool = True
 
     @property
     def db_engine(self) -> str:
@@ -45,6 +46,18 @@ class Settings:
         """Values that must never appear in logs."""
         values = [self.secret_key, env("DB_PASSWORD") or ""]
         return [v for v in values if len(v) >= 4]
+
+
+def env_bool(name: str, default: bool) -> bool:
+    value = env(name)
+    if value is None or value.strip() == "":
+        return default
+    value = value.strip().lower()
+    if value in ("1", "true", "yes", "on"):
+        return True
+    if value in ("0", "false", "no", "off"):
+        return False
+    raise ConfigError(f"{name} must be a boolean (true/false), got {value!r}")
 
 
 def load_settings() -> Settings:
@@ -85,5 +98,6 @@ def load_settings() -> Settings:
         secret_key=secret_key,
         log_level=(env("LOG_LEVEL", "INFO") or "INFO").upper(),
         log_format=(env("LOG_FORMAT", "json") or "json").lower(),
-        password_min_length=int(env("PASSWORD_MIN_LENGTH", "12") or 12),
+        password_min_length=int(env("PASSWORD_MIN_LENGTH", "14") or 14),
+        password_require_symbol=env_bool("PASSWORD_REQUIRE_SYMBOL", True),
     )

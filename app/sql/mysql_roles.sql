@@ -1,11 +1,13 @@
--- EXAMPLE least-privilege users for MySQL 8.4. Adapt it; don't run it blindly.
+-- Reference copy of the MySQL roles. The deployed version is the init script in
+-- k8s/30-mysql.yaml (passwords from Secrets Manager via ESO).
 -- Run as root. Replace the placeholder passwords with values from your
 -- secret manager (never commit real ones).
 
 -- Server-side password policy (component shipped with MySQL 8.x):
 INSTALL COMPONENT 'file://component_validate_password';
-SET GLOBAL validate_password.length = 12;
-SET GLOBAL validate_password.policy = 'MEDIUM';   -- upper/lower/digit/special
+SET PERSIST validate_password.length = 14;          -- variant: min 14
+SET PERSIST validate_password.special_char_count = 1; -- variant: symbol required
+SET PERSIST validate_password.policy = 'MEDIUM';   -- upper/lower/digit/special
 
 CREATE DATABASE IF NOT EXISTS campus;
 
