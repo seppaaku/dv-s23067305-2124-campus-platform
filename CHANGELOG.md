@@ -7,7 +7,7 @@ verbatim as the GitHub Release notes by `.github/workflows/release.yml`.
 
 ## [Unreleased]
 
-## [1.0.0] - YYYY-MM-DD
+## [1.0.0] - 2026-12-14
 
 ### Added
 - Monitoring: kube-prometheus-stack (Prometheus, Alertmanager, Grafana at `/grafana`),
@@ -22,7 +22,7 @@ verbatim as the GitHub Release notes by `.github/workflows/release.yml`.
 ### Changed
 - MySQL users' passwords can be rotated with zero downtime (dual password).
 
-## [0.2.0] - YYYY-MM-DD
+## [0.2.0] - 2026-12-13
 
 ### Added
 - Kubernetes manifests: MySQL 8.4 StatefulSet with validate_password (length 14,
@@ -33,7 +33,7 @@ verbatim as the GitHub Release notes by `.github/workflows/release.yml`.
   password-policy gate, Terraform validate.
 - CD to k3s via self-hosted runner, semver release with approval, manual rollback.
 
-## [0.1.0] - YYYY-MM-DD
+## [0.1.0] - 2026-12-13
 
 ### Added
 - Variant configuration: "Coding Challenges", owner Zharaskhan Miramuly (s23067305).
